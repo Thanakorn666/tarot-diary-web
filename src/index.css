@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'IBM Plex Sans Thai', sans-serif;
+  }
+  .font-serif-occ {
+    font-family: 'Cinzel', 'Noto Serif Thai', serif;
+  }
+}
+
+/* เอฟเฟกต์พลิกไพ่ทาโรต์ 3 มิติ */
+.perspective-1000 {
+  perspective: 1000px;
+}
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+/* แอนิเมชันละอองเทศกาลและสายหมอก */
+@keyframes seasonalFall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: var(--p-opacity, 0.55);
+  }
+  88% {
+    opacity: var(--p-opacity, 0.55);
+  }
+  100% {
+    transform: translate3d(var(--p-drift, 24px), 108vh, 0) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+.seasonal-particle {
+  position: fixed;
+  top: 0;
+  pointer-events: none;
+  user-select: none;
+  animation-name: seasonalFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+/* แถบเลื่อนโทนมืด */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0b0a0f;
+}
+::-webkit-scrollbar-thumb {
+  background: #2c2838;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #d97706;
+}
