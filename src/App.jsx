@@ -7,10 +7,13 @@ import Lightbox from './Lightbox'
 import SeasonalOverlay, { getCurrentSeason } from './SeasonalOverlay'
 import DailyDivination from './DailyDivination'
 import ProfileSettingsModal from './ProfileSettingsModal'
+import ChatView from './ChatView'
+import NotificationsView from './NotificationsView'
+import ReaderProfileView from './ReaderProfileView'
 import {
   BookOpen, Sparkles, LogOut, LogIn, Crown,
   Camera, Globe, Gamepad2, Palette, Brush, Video, User,
-  Menu, X, Search, Tag, Snowflake, Pencil
+  X, Search, Tag, Snowflake, Pencil, Home, Compass, MessageCircle, Bell
 } from 'lucide-react'
 
 const ICON_MAP = {
@@ -22,13 +25,20 @@ export default function App() {
   const [profile, setProfile] = useState(null)
   const [tarotProfile, setTarotProfile] = useState(null)
   const [entered, setEntered] = useState(false)
+
+  // แถบเมนูหลัก 5 ปุ่ม: 'home' | 'archive' | 'chat' | 'notifications' | 'profile'
+  const [activeNav, setActiveNav] = useState('home')
+  const [homeMode, setHomeMode] = useState('all') // 'all' | 'lifestyle'
+
   const [categories, setCategories] = useState([])
   const [activeCategory, setActiveCategory] = useState(null)
   const [posts, setPosts] = useState([])
+  const [homePosts, setHomePosts] = useState([])
+  const [notifications, setNotifications] = useState([])
+
   const [showAdmin, setShowAdmin] = useState(false)
   const [showProfileSettings, setShowProfileSettings] = useState(false)
   const [editingPost, setEditingPost] = useState(null)
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [lightboxState, setLightboxState] = useState({ images: [], index: 0 })
 
   const [searchQuery, setSearchQuery] = useState('')
@@ -56,13 +66,37 @@ export default function App() {
         fetchProfile(session.user.id)
       } else {
         setProfile(null)
+        setNotifications([])
       }
     })
 
     fetchCategories()
     fetchTarotProfile()
+    fetchHomePosts()
     return () => subscription.unsubscribe()
   }, [])
+
+  // โหลดและรับแจ้งเตือนแบบเรียลไทม์
+  useEffect(() => {
+    if (!session?.user?.id) return
+    const uid = session.user.id
+    fetchNotifications(uid)
+
+    const channel = supabase
+      .channel(`notif-${uid}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${uid}` },
+        (payload) => {
+          setNotifications((prev) => [payload.new, ...prev])
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [session?.user?.id])
 
   useEffect(() => {
     if (activeCategory) {
@@ -71,6 +105,10 @@ export default function App() {
       fetchPosts(activeCategory.id)
     }
   }, [activeCategory, profile])
+
+  useEffect(() => {
+    fetchHomePosts()
+  }, [profile])
 
   async function fetchProfile(userId) {
     const { data } = await supabase.from('profiles').select('*').eq('id', userId).single()
@@ -106,6 +144,45 @@ export default function App() {
     if (data) setPosts(data)
   }
 
+  async function fetchHomePosts() {
+    const { data } = await supabase
+      .from('posts')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(35)
+    if (data) setHomePosts(data)
+  }
+
+  async function fetchNotifications(userId) {
+    const { data } = await supabase
+      .from('notifications')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(40)
+    if (data) setNotifications(data)
+  }
+
+  async function handleMarkAllRead() {
+    if (!session?.user?.id) return
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })))
+    await supabase
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('user_id', session.user.id)
+      .eq('is_read', false)
+  }
+
+  async function handleMarkOneRead(id) {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)))
+    await supabase.from('notifications').update({ is_read: true }).eq('id', id)
+  }
+
+  async function handleDeleteNotification(id) {
+    setNotifications((prev) => prev.filter((n) => n.id !== id))
+    await supabase.from('notifications').delete().eq('id', id)
+  }
+
   async function handleGoogleLogin() {
     await supabase.auth.signInWithOAuth({
       provider: 'google',
@@ -126,7 +203,10 @@ export default function App() {
   async function handleDeletePost(postId) {
     if (!confirm('ลบโพสต์นี้ใช่หรือไม่?')) return
     const { error } = await supabase.from('posts').delete().eq('id', postId)
-    if (!error && activeCategory) fetchPosts(activeCategory.id)
+    if (!error) {
+      fetchHomePosts()
+      if (activeCategory) fetchPosts(activeCategory.id)
+    }
   }
 
   function handleToggleEffects() {
@@ -140,7 +220,19 @@ export default function App() {
   const currentTier = profile?.tier || 'common'
   const currentTierInfo = TIERS[currentTier]
   const isMythic = currentTier === 'mythic'
-  const isWideLayout = ['masonry', 'showcase', 'novel', 'video'].includes(activeCategory?.layout_type)
+  const unreadCount = notifications.filter((n) => !n.is_read).length
+
+  const lifestyleCategory = categories.find((c) => c.slug === 'lifestyle') || categories[0]
+  const displayedHomePosts = useMemo(() => {
+    if (homeMode === 'lifestyle' && lifestyleCategory) {
+      return homePosts.filter((p) => p.category_id === lifestyleCategory.id)
+    }
+    return homePosts
+  }, [homePosts, homeMode, lifestyleCategory])
+
+  const isWideLayout =
+    activeNav === 'archive' &&
+    ['masonry', 'showcase', 'novel', 'video'].includes(activeCategory?.layout_type)
 
   const availableTags = useMemo(() => {
     const tagSet = new Set()
@@ -170,6 +262,16 @@ export default function App() {
     })
   }, [posts, searchQuery, selectedTag, currentTier, isFiltering])
 
+  // ปุ่มนำทางหลักทั้ง 5 ปุ่ม
+  const NAV_ITEMS = [
+    { key: 'home', label: 'โฮม', icon: Home },
+    { key: 'archive', label: 'สารบัญ', icon: Compass },
+    { key: 'chat', label: 'แชท', icon: MessageCircle },
+    { key: 'notifications', label: 'แจ้งเตือน', icon: Bell, badge: unreadCount },
+    { key: 'profile', label: 'โปรไฟล์', icon: User },
+  ]
+
+  // หน้าปกหนังสือ
   if (!entered) {
     return (
       <div className="min-h-screen bg-[#08070c] text-stone-200 flex items-center justify-center p-4 relative overflow-hidden">
@@ -225,16 +327,28 @@ export default function App() {
     <div className="min-h-screen bg-[#0b0a0f] text-stone-200 flex flex-col md:flex-row">
       <SeasonalOverlay enabled={effectsEnabled} />
 
-      <div className="md:hidden flex items-center justify-between px-4 py-3 bg-[#12101a] border-b border-stone-800 sticky top-0 z-30">
-        <span className="font-serif-occ font-bold text-amber-300">บันทึกเหนือสายหมอก</span>
-        <button onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="text-stone-300">
-          {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
-        </button>
-      </div>
+      {/* แถบบนสำหรับมือถือ */}
+      <header className="md:hidden flex items-center justify-between px-4 py-3 bg-[#12101a]/95 backdrop-blur-md border-b border-stone-800 sticky top-0 z-30">
+        <div>
+          <p className="text-[9px] uppercase tracking-[0.25em] text-amber-500/80 font-serif-occ leading-none">
+            The Fool&apos;s Archive
+          </p>
+          <span className="font-serif-occ font-bold text-amber-200 text-base">บันทึกเหนือสายหมอก</span>
+        </div>
+        {isMythic && (
+          <button
+            onClick={() => { setEditingPost(null); setShowAdmin(true) }}
+            className="px-2.5 py-1.5 rounded-lg bg-amber-600/20 border border-amber-500/50 text-amber-300 text-xs flex items-center gap-1 cursor-pointer"
+          >
+            <Crown className="w-3.5 h-3.5" /> หลังบ้าน
+          </button>
+        )}
+      </header>
 
-      <aside className={`${mobileMenuOpen ? 'block' : 'hidden'} md:flex flex-col w-full md:w-72 bg-[#110f18] border-r border-stone-800/80 p-5 shrink-0 justify-between md:sticky md:top-0 md:h-screen overflow-y-auto z-20`}>
+      {/* Sidebar สำหรับคอมพิวเตอร์ */}
+      <aside className="hidden md:flex flex-col w-72 bg-[#110f18] border-r border-stone-800/80 p-5 shrink-0 justify-between sticky top-0 h-screen overflow-y-auto z-20">
         <div className="space-y-5">
-          <div className="hidden md:block pb-4 border-b border-stone-800/80">
+          <div className="pb-4 border-b border-stone-800/80">
             <p className="text-[10px] uppercase tracking-[0.25em] text-amber-500/80 font-serif-occ">
               The Fool&apos;s Archive
             </p>
@@ -243,13 +357,10 @@ export default function App() {
             </h1>
           </div>
 
-          {/* การ์ดโปรไฟล์: คลิกเพื่อแก้ไขชื่อ รูปภาพ และตำแหน่งไพ่ทาโรต์ */}
+          {/* การ์ดโปรไฟล์ */}
           <div
-            onClick={() => session && profile && setShowProfileSettings(true)}
-            title={session ? 'คลิกเพื่อแก้ไขชื่อ รูปโปรไฟล์ และตำแหน่งไพ่' : undefined}
-            className={`p-3.5 rounded-xl bg-[#181522] border ${currentTierInfo.glow} space-y-2 relative group ${
-              session && profile ? 'cursor-pointer hover:bg-[#1e1a2b] transition' : ''
-            }`}
+            onClick={() => (session && profile ? setShowProfileSettings(true) : setActiveNav('profile'))}
+            className={`p-3.5 rounded-xl bg-[#181522] border ${currentTierInfo.glow} space-y-2 cursor-pointer hover:bg-[#1e1a2b] transition group`}
           >
             <div className="flex items-center gap-3">
               <div className="relative shrink-0">
@@ -266,7 +377,7 @@ export default function App() {
                   </div>
                 )}
                 {session && profile && (
-                  <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-600 text-stone-950 flex items-center justify-center border border-[#181522] opacity-80 group-hover:opacity-100 transition">
+                  <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-600 text-stone-950 flex items-center justify-center border border-[#181522]">
                     <Pencil className="w-2.5 h-2.5" />
                   </span>
                 )}
@@ -280,19 +391,11 @@ export default function App() {
                 </span>
               </div>
             </div>
-
-            {profile?.tarot_card ? (
-              <div className="text-xs text-amber-300/90 pt-1 border-t border-stone-800 font-serif-occ flex items-center justify-between">
-                <span>✦ {profile.tarot_card}</span>
-                <span className="text-[10px] text-stone-500 group-hover:text-amber-300 font-sans">แก้ไข</span>
+            {profile?.tarot_card && (
+              <div className="text-xs text-amber-300/90 pt-1 border-t border-stone-800 font-serif-occ">
+                ✦ {profile.tarot_card}
               </div>
-            ) : session && profile ? (
-              <div className="text-[11px] text-stone-500 group-hover:text-amber-300/90 pt-1 border-t border-stone-800/80 transition">
-                {profile.tier === 'legendary'
-                  ? '✦ คลิกเพื่อเลือกตำแหน่งไพ่ทาโรต์ / แก้ไขโปรไฟล์'
-                  : 'คลิกเพื่อแก้ไขชื่อและรูปโปรไฟล์'}
-              </div>
-            ) : null}
+            )}
           </div>
 
           {isMythic && (
@@ -305,26 +408,60 @@ export default function App() {
             </button>
           )}
 
-          <DailyDivination />
-
+          {/* เมนูหลัก 5 ปุ่ม */}
           <nav className="space-y-1">
+            <p className="text-[11px] uppercase tracking-wider text-stone-500 px-2 pb-1">
+              เมนูหลัก
+            </p>
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon
+              const isActive = activeNav === item.key
+              return (
+                <button
+                  key={item.key}
+                  onClick={() => setActiveNav(item.key)}
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition cursor-pointer ${
+                    isActive
+                      ? 'bg-amber-950/40 text-amber-300 border border-amber-500/30 font-medium'
+                      : 'text-stone-400 hover:bg-stone-800/50 hover:text-stone-200'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </span>
+                  {item.badge > 0 && (
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-red-500 text-white min-w-[18px] text-center">
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </nav>
+
+          {/* สารบัญหมวดหมู่ (คลิกแล้วสลับเข้าหน้าสารบัญทันที) */}
+          <nav className="space-y-1 pt-2 border-t border-stone-800/80">
             <p className="text-[11px] uppercase tracking-wider text-stone-500 px-2 pb-1">
               สารบัญบันทึก
             </p>
             {categories.map((cat) => {
               const Icon = ICON_MAP[cat.icon] || BookOpen
-              const isActive = activeCategory?.id === cat.id
+              const isActive = activeNav === 'archive' && activeCategory?.id === cat.id
               return (
                 <button
                   key={cat.id}
-                  onClick={() => { setActiveCategory(cat); setMobileMenuOpen(false) }}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition cursor-pointer ${
+                  onClick={() => {
+                    setActiveCategory(cat)
+                    setActiveNav('archive')
+                  }}
+                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs transition cursor-pointer ${
                     isActive
                       ? 'bg-amber-950/40 text-amber-300 border border-amber-500/30'
                       : 'text-stone-400 hover:bg-stone-800/50 hover:text-stone-200'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{cat.name}</span>
                 </button>
               )
@@ -333,6 +470,8 @@ export default function App() {
         </div>
 
         <div className="pt-4 mt-5 border-t border-stone-800/80 space-y-2">
+          <DailyDivination />
+
           <button
             type="button"
             onClick={handleToggleEffects}
@@ -365,90 +504,259 @@ export default function App() {
         </div>
       </aside>
 
-      <main className={`flex-1 p-5 sm:p-8 ${isWideLayout ? 'max-w-5xl' : 'max-w-3xl'} mx-auto w-full space-y-6 relative z-10`}>
-        <div className="border-b border-stone-800 pb-4 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="font-serif-occ text-2xl font-bold text-stone-100">
-                {activeCategory?.name || 'กำลังโหลด...'}
-              </h2>
-              {activeCategory?.layout_type !== 'profile_card' && (
+      {/* พื้นที่แสดงเนื้อหาหลัก */}
+      <main className={`flex-1 p-4 sm:p-8 pb-24 md:pb-8 ${isWideLayout ? 'max-w-5xl' : 'max-w-3xl'} mx-auto w-full space-y-6 relative z-10`}>
+        {/* 1. หน้าโฮม (ฟีดรวม / ฟีดไลฟ์สไตล์) */}
+        {activeNav === 'home' && (
+          <>
+            <div className="border-b border-stone-800 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-serif-occ text-2xl font-bold text-stone-100">
+                  {homeMode === 'all' ? 'ฟีดบันทึกเหนือสายหมอก' : 'ไลฟ์สไตล์ล่าสุด'}
+                </h2>
                 <p className="text-xs text-stone-500 mt-1">
-                  {isFiltering
-                    ? `พบ ${filteredPosts.length} จากทั้งหมด ${posts.length} รายการ`
-                    : `ทั้งหมด ${posts.length} รายการ`}
+                  อัปเดตล่าสุด {displayedHomePosts.length} รายการ
                 </p>
+              </div>
+              <div className="flex items-center gap-1.5 bg-[#14121b] p-1 rounded-lg border border-stone-800 self-start">
+                <button
+                  onClick={() => setHomeMode('all')}
+                  className={`px-3 py-1.5 rounded-md text-xs transition cursor-pointer ${
+                    homeMode === 'all'
+                      ? 'bg-amber-600/25 text-amber-200 font-medium'
+                      : 'text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  รวมทุกหมวด
+                </button>
+                <button
+                  onClick={() => setHomeMode('lifestyle')}
+                  className={`px-3 py-1.5 rounded-md text-xs transition cursor-pointer ${
+                    homeMode === 'lifestyle'
+                      ? 'bg-amber-600/25 text-amber-200 font-medium'
+                      : 'text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  เฉพาะไลฟ์สไตล์
+                </button>
+              </div>
+            </div>
+
+            <CategoryViews
+              layoutType="feed"
+              posts={displayedHomePosts}
+              tarotProfile={tarotProfile}
+              session={session}
+              currentTier={currentTier}
+              isMythic={isMythic}
+              onEditPost={handleEditPost}
+              onDeletePost={handleDeletePost}
+              onOpenLightbox={(images, index) => setLightboxState({ images, index })}
+            />
+          </>
+        )}
+
+        {/* 2. หน้าสารบัญ & ค้นหา */}
+        {activeNav === 'archive' && (
+          <>
+            {/* แถบเลือกหมวดหมู่แบบเลื่อนได้สำหรับมือถือและเลือกเร็ว */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {categories.map((cat) => {
+                const Icon = ICON_MAP[cat.icon] || BookOpen
+                const isActive = activeCategory?.id === cat.id
+                return (
+                  <button
+                    key={cat.id}
+                    onClick={() => setActiveCategory(cat)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs border shrink-0 transition cursor-pointer ${
+                      isActive
+                        ? 'bg-amber-600/25 border-amber-500 text-amber-200 font-medium'
+                        : 'bg-[#14121b] border-stone-800 text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{cat.name}</span>
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="border-b border-stone-800 pb-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-serif-occ text-2xl font-bold text-stone-100">
+                    {activeCategory?.name || 'กำลังโหลด...'}
+                  </h2>
+                  {activeCategory?.layout_type !== 'profile_card' && (
+                    <p className="text-xs text-stone-500 mt-1">
+                      {isFiltering
+                        ? `พบ ${filteredPosts.length} จากทั้งหมด ${posts.length} รายการ`
+                        : `ทั้งหมด ${posts.length} รายการ`}
+                    </p>
+                  )}
+                </div>
+
+                {posts.length > 0 && (
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-4 h-4 text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="ค้นหาชื่อเรื่อง เนื้อหา แท็ก..."
+                      className="w-full bg-[#14121b] border border-stone-800 focus:border-amber-500/50 focus:outline-none rounded-lg pl-9 pr-8 py-2 text-xs text-stone-200 placeholder:text-stone-500"
+                    />
+                    {searchQuery && (
+                      <button
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-stone-200 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {availableTags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Tag className="w-3.5 h-3.5 text-stone-500 mr-1" />
+                  <button
+                    onClick={() => setSelectedTag(null)}
+                    className={`text-[11px] px-2.5 py-1 rounded-full border transition cursor-pointer ${
+                      !selectedTag
+                        ? 'bg-amber-600/25 border-amber-500/60 text-amber-200'
+                        : 'bg-[#14121b] border-stone-800 text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    ทั้งหมด
+                  </button>
+                  {availableTags.map((tag) => (
+                    <button
+                      key={tag}
+                      onClick={() => setSelectedTag(selectedTag === tag ? null : tag)}
+                      className={`text-[11px] px-2.5 py-1 rounded-full border transition cursor-pointer ${
+                        selectedTag === tag
+                          ? 'bg-amber-600/25 border-amber-500/60 text-amber-200'
+                          : 'bg-[#14121b] border-stone-800 text-stone-400 hover:text-stone-200'
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
 
-            {posts.length > 0 && (
-              <div className="relative w-full sm:w-64">
-                <Search className="w-4 h-4 text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="ค้นหาชื่อเรื่อง เนื้อหา แท็ก..."
-                  className="w-full bg-[#14121b] border border-stone-800 focus:border-amber-500/50 focus:outline-none rounded-lg pl-9 pr-8 py-2 text-xs text-stone-200 placeholder:text-stone-500"
-                />
-                {searchQuery && (
-                  <button
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-stone-200 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+            <CategoryViews
+              layoutType={activeCategory?.layout_type || 'feed'}
+              posts={filteredPosts}
+              tarotProfile={tarotProfile}
+              session={session}
+              currentTier={currentTier}
+              isMythic={isMythic}
+              selectedTag={selectedTag}
+              onSelectTag={setSelectedTag}
+              onEditPost={handleEditPost}
+              onDeletePost={handleDeletePost}
+              onOpenLightbox={(images, index) => setLightboxState({ images, index })}
+              isFiltering={isFiltering}
+            />
+          </>
+        )}
 
-          {availableTags.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Tag className="w-3.5 h-3.5 text-stone-500 mr-1" />
-              <button
-                onClick={() => setSelectedTag(null)}
-                className={`text-[11px] px-2.5 py-1 rounded-full border transition cursor-pointer ${
-                  !selectedTag
-                    ? 'bg-amber-600/25 border-amber-500/60 text-amber-200'
-                    : 'bg-[#14121b] border-stone-800 text-stone-400 hover:text-stone-200'
-                }`}
-              >
-                ทั้งหมด
-              </button>
-              {availableTags.map((tag) => (
-                <button
-                  key={tag}
-                  onClick={() => setSelectedTag(selectedTag === tag ? null : tag)}
-                  className={`text-[11px] px-2.5 py-1 rounded-full border transition cursor-pointer ${
-                    selectedTag === tag
-                      ? 'bg-amber-600/25 border-amber-500/60 text-amber-200'
-                      : 'bg-[#14121b] border-stone-800 text-stone-400 hover:text-stone-200'
-                  }`}
-                >
-                  #{tag}
-                </button>
-              ))}
+        {/* 3. หน้าแชท (ห้องรวม + ห้องลับสมาคมไพ่ทาโรต์ + สารลับส่วนตัว) */}
+        {activeNav === 'chat' && (
+          <>
+            <div className="border-b border-stone-800 pb-4">
+              <h2 className="font-serif-occ text-2xl font-bold text-stone-100">
+                ห้องสนทนา &amp; สมาคมไพ่ทาโรต์
+              </h2>
+              <p className="text-xs text-stone-500 mt-1">
+                สื่อสารแบบเรียลไทม์ผ่านสายหมอกสีเทา
+              </p>
             </div>
-          )}
-        </div>
+            <ChatView session={session} profile={profile} onLogin={handleGoogleLogin} />
+          </>
+        )}
 
-        <CategoryViews
-          layoutType={activeCategory?.layout_type || 'feed'}
-          posts={filteredPosts}
-          tarotProfile={tarotProfile}
-          session={session}
-          currentTier={currentTier}
-          isMythic={isMythic}
-          selectedTag={selectedTag}
-          onSelectTag={setSelectedTag}
-          onEditPost={handleEditPost}
-          onDeletePost={handleDeletePost}
-          onOpenLightbox={(images, index) => setLightboxState({ images, index })}
-          isFiltering={isFiltering}
-        />
+        {/* 4. หน้าแจ้งเตือน */}
+        {activeNav === 'notifications' && (
+          <>
+            <div className="border-b border-stone-800 pb-4">
+              <h2 className="font-serif-occ text-2xl font-bold text-stone-100">
+                การแจ้งเตือน
+              </h2>
+              <p className="text-xs text-stone-500 mt-1">
+                ข้อความส่วนตัว ความคิดเห็น และการเลื่อนขั้นพลัง
+              </p>
+            </div>
+            <NotificationsView
+              session={session}
+              notifications={notifications}
+              onMarkAllRead={handleMarkAllRead}
+              onMarkOneRead={handleMarkOneRead}
+              onDeleteOne={handleDeleteNotification}
+              onOpenChat={() => setActiveNav('chat')}
+              onLogin={handleGoogleLogin}
+            />
+          </>
+        )}
+
+        {/* 5. หน้าโปรไฟล์นักอ่าน + ทำเนียบสมาคมไพ่ทาโรต์ */}
+        {activeNav === 'profile' && (
+          <>
+            <div className="border-b border-stone-800 pb-4">
+              <h2 className="font-serif-occ text-2xl font-bold text-stone-100">
+                โปรไฟล์นักอ่าน &amp; ทำเนียบทาโรต์
+              </h2>
+              <p className="text-xs text-stone-500 mt-1">
+                จัดการข้อมูลส่วนตัว ตำแหน่งไพ่ทาโรต์ และตรวจสอบรายชื่อสมาชิก
+              </p>
+            </div>
+            <ReaderProfileView
+              session={session}
+              profile={profile}
+              onLogin={handleGoogleLogin}
+              onLogout={handleLogout}
+              onOpenProfileSettings={() => setShowProfileSettings(true)}
+              onOpenAdmin={() => { setEditingPost(null); setShowAdmin(true) }}
+              effectsEnabled={effectsEnabled}
+              onToggleEffects={handleToggleEffects}
+              currentSeason={currentSeason}
+            />
+          </>
+        )}
       </main>
 
+      {/* แถบเมนู 5 ปุ่มด้านล่างสำหรับมือถือ */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#110f18]/95 backdrop-blur-md border-t border-stone-800 grid grid-cols-5 px-1 py-1.5">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon
+          const isActive = activeNav === item.key
+          return (
+            <button
+              key={item.key}
+              onClick={() => setActiveNav(item.key)}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg relative transition cursor-pointer ${
+                isActive ? 'text-amber-300' : 'text-stone-500 hover:text-stone-300'
+              }`}
+            >
+              <div className="relative">
+                <Icon className="w-5 h-5" />
+                {item.badge > 0 && (
+                  <span className="absolute -top-1 -right-2 text-[9px] font-bold px-1 rounded-full bg-red-500 text-white min-w-[15px] text-center leading-tight">
+                    {item.badge > 9 ? '9+' : item.badge}
+                  </span>
+                )}
+              </div>
+              <span className="text-[10px] font-medium">{item.label}</span>
+            </button>
+          )
+        })}
+      </nav>
+
+      {/* หน้าต่างหลังบ้าน */}
       {showAdmin && (
         <AdminPanel
           categories={categories}
@@ -458,22 +766,26 @@ export default function App() {
           onDataUpdated={() => {
             fetchCategories()
             fetchTarotProfile()
+            fetchHomePosts()
             if (activeCategory) fetchPosts(activeCategory.id)
           }}
         />
       )}
 
+      {/* หน้าต่างแก้ไขโปรไฟล์สมาชิก */}
       {showProfileSettings && profile && (
         <ProfileSettingsModal
           profile={profile}
           onClose={() => setShowProfileSettings(false)}
           onProfileUpdated={() => {
             fetchProfile(session.user.id)
+            fetchHomePosts()
             if (activeCategory) fetchPosts(activeCategory.id)
           }}
         />
       )}
 
+      {/* หน้าต่างขยายรูปเต็มจอ */}
       <Lightbox
         images={lightboxState.images}
         currentIndex={lightboxState.index}
