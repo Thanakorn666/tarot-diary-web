@@ -13,11 +13,21 @@ import ReaderProfileView from './ReaderProfileView'
 import {
   BookOpen, Sparkles, LogOut, LogIn, Crown,
   Camera, Globe, Gamepad2, Palette, Brush, Video, User,
-  X, Search, Tag, Snowflake, Pencil, Home, Compass, MessageCircle, Bell
+  X, Search, Tag, Snowflake, Pencil, Home, Compass, MessageCircle, Bell,
+  ArrowLeft, ChevronRight
 } from 'lucide-react'
 
 const ICON_MAP = {
   Camera, Globe, Gamepad2, BookOpen, Palette, Brush, Video, User,
+}
+
+const LAYOUT_SUBTITLES = {
+  feed: 'Lifestyle & Diary',
+  showcase: 'Projects Showcase',
+  novel: 'Stories & Chapters',
+  masonry: 'Visual Gallery',
+  video: 'Clips & Channels',
+  profile_card: 'The Fool Tarot Card',
 }
 
 export default function App() {
@@ -28,12 +38,12 @@ export default function App() {
 
   // แถบเมนูหลัก 5 ปุ่ม: 'home' | 'archive' | 'chat' | 'notifications' | 'profile'
   const [activeNav, setActiveNav] = useState('home')
-  const [homeMode, setHomeMode] = useState('all') // 'all' | 'lifestyle'
 
   const [categories, setCategories] = useState([])
   const [activeCategory, setActiveCategory] = useState(null)
   const [posts, setPosts] = useState([])
-  const [homePosts, setHomePosts] = useState([])
+  const [mySpacePosts, setMySpacePosts] = useState([])
+  const [categoryCounts, setCategoryCounts] = useState({})
   const [notifications, setNotifications] = useState([])
 
   const [showAdmin, setShowAdmin] = useState(false)
@@ -49,6 +59,14 @@ export default function App() {
     return saved === null ? true : saved === 'true'
   })
   const currentSeason = useMemo(() => getCurrentSeason(), [])
+
+  const mySpaceCategory = useMemo(
+    () =>
+      categories.find(
+        (c) => c.slug === 'lifestyle' || c.name?.toLowerCase() === 'myspace'
+      ) || categories[0] || null,
+    [categories]
+  )
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -72,7 +90,7 @@ export default function App() {
 
     fetchCategories()
     fetchTarotProfile()
-    fetchHomePosts()
+    fetchCategoryCounts()
     return () => subscription.unsubscribe()
   }, [])
 
@@ -98,16 +116,28 @@ export default function App() {
     }
   }, [session?.user?.id])
 
+  // โหลดโพสต์เฉพาะหมวด MySpace สำหรับหน้าโฮม
   useEffect(() => {
-    if (activeCategory) {
-      setSearchQuery('')
-      setSelectedTag(null)
+    if (mySpaceCategory?.id) {
+      fetchMySpacePosts(mySpaceCategory.id)
+    }
+  }, [mySpaceCategory?.id, profile])
+
+  // โหลดโพสต์เมื่อเลือกหมวดในหน้าสารบัญ
+  useEffect(() => {
+    if (activeCategory?.id) {
       fetchPosts(activeCategory.id)
     }
-  }, [activeCategory, profile])
+  }, [activeCategory?.id, profile])
+
+  // ล้างคำค้นหาเมื่อสลับหน้าหรือเปลี่ยนหมวด
+  useEffect(() => {
+    setSearchQuery('')
+    setSelectedTag(null)
+  }, [activeNav, activeCategory?.id])
 
   useEffect(() => {
-    fetchHomePosts()
+    fetchCategoryCounts()
   }, [profile])
 
   async function fetchProfile(userId) {
@@ -131,7 +161,18 @@ export default function App() {
       .order('sort_order', { ascending: true })
     if (data && data.length > 0) {
       setCategories(data)
-      setActiveCategory((prev) => prev || data[0])
+      setActiveCategory((prev) => (prev ? data.find((c) => c.id === prev.id) || null : null))
+    }
+  }
+
+  async function fetchCategoryCounts() {
+    const { data } = await supabase.from('posts').select('category_id')
+    if (data) {
+      const counts = {}
+      data.forEach((row) => {
+        counts[row.category_id] = (counts[row.category_id] || 0) + 1
+      })
+      setCategoryCounts(counts)
     }
   }
 
@@ -144,13 +185,13 @@ export default function App() {
     if (data) setPosts(data)
   }
 
-  async function fetchHomePosts() {
+  async function fetchMySpacePosts(categoryId) {
     const { data } = await supabase
       .from('posts')
       .select('*')
+      .eq('category_id', categoryId)
       .order('created_at', { ascending: false })
-      .limit(35)
-    if (data) setHomePosts(data)
+    if (data) setMySpacePosts(data)
   }
 
   async function fetchNotifications(userId) {
@@ -204,8 +245,9 @@ export default function App() {
     if (!confirm('ลบโพสต์นี้ใช่หรือไม่?')) return
     const { error } = await supabase.from('posts').delete().eq('id', postId)
     if (!error) {
-      fetchHomePosts()
-      if (activeCategory) fetchPosts(activeCategory.id)
+      fetchCategoryCounts()
+      if (mySpaceCategory?.id) fetchMySpacePosts(mySpaceCategory.id)
+      if (activeCategory?.id) fetchPosts(activeCategory.id)
     }
   }
 
@@ -217,39 +259,42 @@ export default function App() {
     })
   }
 
+  function handleNavClick(key) {
+    setActiveNav(key)
+    if (key === 'archive') {
+      // กดปุ่มสารบัญจะแสดงหน้าการ์ดรวมหมวดหมู่ใหญ่ทั้งหมด
+      setActiveCategory(null)
+    }
+  }
+
   const currentTier = profile?.tier || 'common'
   const currentTierInfo = TIERS[currentTier]
   const isMythic = currentTier === 'mythic'
   const unreadCount = notifications.filter((n) => !n.is_read).length
 
-  const lifestyleCategory = categories.find((c) => c.slug === 'lifestyle') || categories[0]
-  const displayedHomePosts = useMemo(() => {
-    if (homeMode === 'lifestyle' && lifestyleCategory) {
-      return homePosts.filter((p) => p.category_id === lifestyleCategory.id)
-    }
-    return homePosts
-  }, [homePosts, homeMode, lifestyleCategory])
-
   const isWideLayout =
     activeNav === 'archive' &&
-    ['masonry', 'showcase', 'novel', 'video'].includes(activeCategory?.layout_type)
+    (!activeCategory || ['masonry', 'showcase', 'novel', 'video'].includes(activeCategory?.layout_type))
+
+  // ชุดโพสต์ที่กำลังแสดง (หน้าโฮม = MySpace, หน้าสารบัญ = หมวดที่เลือก)
+  const sourcePosts = activeNav === 'home' ? mySpacePosts : posts
 
   const availableTags = useMemo(() => {
     const tagSet = new Set()
-    posts.forEach((post) => {
+    sourcePosts.forEach((post) => {
       if (getTierLevel(currentTier) >= getTierLevel(post.min_tier) && Array.isArray(post.tags)) {
         post.tags.forEach((t) => tagSet.add(t))
       }
     })
     return Array.from(tagSet).sort()
-  }, [posts, currentTier])
+  }, [sourcePosts, currentTier])
 
   const isFiltering = Boolean(searchQuery.trim() || selectedTag)
 
   const filteredPosts = useMemo(() => {
-    if (!isFiltering) return posts
+    if (!isFiltering) return sourcePosts
     const q = searchQuery.trim().toLowerCase()
-    return posts.filter((post) => {
+    return sourcePosts.filter((post) => {
       const canView = getTierLevel(currentTier) >= getTierLevel(post.min_tier)
       if (!canView) return false
       const matchesTag = !selectedTag || (Array.isArray(post.tags) && post.tags.includes(selectedTag))
@@ -260,9 +305,8 @@ export default function App() {
         (Array.isArray(post.tags) && post.tags.some((t) => t.toLowerCase().includes(q)))
       return matchesTag && matchesQuery
     })
-  }, [posts, searchQuery, selectedTag, currentTier, isFiltering])
+  }, [sourcePosts, searchQuery, selectedTag, currentTier, isFiltering])
 
-  // ปุ่มนำทางหลักทั้ง 5 ปุ่ม
   const NAV_ITEMS = [
     { key: 'home', label: 'โฮม', icon: Home },
     { key: 'archive', label: 'สารบัญ', icon: Compass },
@@ -415,11 +459,11 @@ export default function App() {
             </p>
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon
-              const isActive = activeNav === item.key
+              const isActive = activeNav === item.key && !(item.key === 'archive' && activeCategory)
               return (
                 <button
                   key={item.key}
-                  onClick={() => setActiveNav(item.key)}
+                  onClick={() => handleNavClick(item.key)}
                   className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition cursor-pointer ${
                     isActive
                       ? 'bg-amber-950/40 text-amber-300 border border-amber-500/30 font-medium'
@@ -440,10 +484,10 @@ export default function App() {
             })}
           </nav>
 
-          {/* สารบัญหมวดหมู่ (คลิกแล้วสลับเข้าหน้าสารบัญทันที) */}
+          {/* สารบัญหมวดหมู่ (ภาษาอังกฤษทั้งหมด) */}
           <nav className="space-y-1 pt-2 border-t border-stone-800/80">
             <p className="text-[11px] uppercase tracking-wider text-stone-500 px-2 pb-1">
-              สารบัญบันทึก
+              Categories
             </p>
             {categories.map((cat) => {
               const Icon = ICON_MAP[cat.icon] || BookOpen
@@ -455,14 +499,19 @@ export default function App() {
                     setActiveCategory(cat)
                     setActiveNav('archive')
                   }}
-                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs transition cursor-pointer ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs transition cursor-pointer ${
                     isActive
-                      ? 'bg-amber-950/40 text-amber-300 border border-amber-500/30'
+                      ? 'bg-amber-950/40 text-amber-300 border border-amber-500/30 font-medium'
                       : 'text-stone-400 hover:bg-stone-800/50 hover:text-stone-200'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{cat.name}</span>
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate font-serif-occ">{cat.name}</span>
+                  </span>
+                  {cat.layout_type !== 'profile_card' && (
+                    <span className="text-[10px] text-stone-600">{categoryCounts[cat.id] || 0}</span>
+                  )}
                 </button>
               )
             })}
@@ -506,104 +555,30 @@ export default function App() {
 
       {/* พื้นที่แสดงเนื้อหาหลัก */}
       <main className={`flex-1 p-4 sm:p-8 pb-24 md:pb-8 ${isWideLayout ? 'max-w-5xl' : 'max-w-3xl'} mx-auto w-full space-y-6 relative z-10`}>
-        {/* 1. หน้าโฮม (ฟีดรวม / ฟีดไลฟ์สไตล์) */}
+        {/* 1. หน้าโฮม (แสดงเฉพาะ MySpace เท่านั้น) */}
         {activeNav === 'home' && (
           <>
-            <div className="border-b border-stone-800 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="font-serif-occ text-2xl font-bold text-stone-100">
-                  {homeMode === 'all' ? 'ฟีดบันทึกเหนือสายหมอก' : 'ไลฟ์สไตล์ล่าสุด'}
-                </h2>
-                <p className="text-xs text-stone-500 mt-1">
-                  อัปเดตล่าสุด {displayedHomePosts.length} รายการ
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 bg-[#14121b] p-1 rounded-lg border border-stone-800 self-start">
-                <button
-                  onClick={() => setHomeMode('all')}
-                  className={`px-3 py-1.5 rounded-md text-xs transition cursor-pointer ${
-                    homeMode === 'all'
-                      ? 'bg-amber-600/25 text-amber-200 font-medium'
-                      : 'text-stone-400 hover:text-stone-200'
-                  }`}
-                >
-                  รวมทุกหมวด
-                </button>
-                <button
-                  onClick={() => setHomeMode('lifestyle')}
-                  className={`px-3 py-1.5 rounded-md text-xs transition cursor-pointer ${
-                    homeMode === 'lifestyle'
-                      ? 'bg-amber-600/25 text-amber-200 font-medium'
-                      : 'text-stone-400 hover:text-stone-200'
-                  }`}
-                >
-                  เฉพาะไลฟ์สไตล์
-                </button>
-              </div>
-            </div>
-
-            <CategoryViews
-              layoutType="feed"
-              posts={displayedHomePosts}
-              tarotProfile={tarotProfile}
-              session={session}
-              currentTier={currentTier}
-              isMythic={isMythic}
-              onEditPost={handleEditPost}
-              onDeletePost={handleDeletePost}
-              onOpenLightbox={(images, index) => setLightboxState({ images, index })}
-            />
-          </>
-        )}
-
-        {/* 2. หน้าสารบัญ & ค้นหา */}
-        {activeNav === 'archive' && (
-          <>
-            {/* แถบเลือกหมวดหมู่แบบเลื่อนได้สำหรับมือถือและเลือกเร็ว */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              {categories.map((cat) => {
-                const Icon = ICON_MAP[cat.icon] || BookOpen
-                const isActive = activeCategory?.id === cat.id
-                return (
-                  <button
-                    key={cat.id}
-                    onClick={() => setActiveCategory(cat)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs border shrink-0 transition cursor-pointer ${
-                      isActive
-                        ? 'bg-amber-600/25 border-amber-500 text-amber-200 font-medium'
-                        : 'bg-[#14121b] border-stone-800 text-stone-400 hover:text-stone-200'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{cat.name}</span>
-                  </button>
-                )
-              })}
-            </div>
-
             <div className="border-b border-stone-800 pb-4 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h2 className="font-serif-occ text-2xl font-bold text-stone-100">
-                    {activeCategory?.name || 'กำลังโหลด...'}
+                  <h2 className="font-serif-occ text-2xl sm:text-3xl font-bold text-amber-200 tracking-wide">
+                    {mySpaceCategory?.name || 'MySpace'}
                   </h2>
-                  {activeCategory?.layout_type !== 'profile_card' && (
-                    <p className="text-xs text-stone-500 mt-1">
-                      {isFiltering
-                        ? `พบ ${filteredPosts.length} จากทั้งหมด ${posts.length} รายการ`
-                        : `ทั้งหมด ${posts.length} รายการ`}
-                    </p>
-                  )}
+                  <p className="text-xs text-stone-500 mt-1">
+                    {isFiltering
+                      ? `พบ ${filteredPosts.length} จากทั้งหมด ${mySpacePosts.length} รายการ`
+                      : `ทั้งหมด ${mySpacePosts.length} รายการ`}
+                  </p>
                 </div>
 
-                {posts.length > 0 && (
+                {mySpacePosts.length > 0 && (
                   <div className="relative w-full sm:w-64">
                     <Search className="w-4 h-4 text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="ค้นหาชื่อเรื่อง เนื้อหา แท็ก..."
+                      placeholder="ค้นหาใน MySpace..."
                       className="w-full bg-[#14121b] border border-stone-800 focus:border-amber-500/50 focus:outline-none rounded-lg pl-9 pr-8 py-2 text-xs text-stone-200 placeholder:text-stone-500"
                     />
                     {searchQuery && (
@@ -629,7 +604,7 @@ export default function App() {
                         : 'bg-[#14121b] border-stone-800 text-stone-400 hover:text-stone-200'
                     }`}
                   >
-                    ทั้งหมด
+                    All
                   </button>
                   {availableTags.map((tag) => (
                     <button
@@ -649,7 +624,7 @@ export default function App() {
             </div>
 
             <CategoryViews
-              layoutType={activeCategory?.layout_type || 'feed'}
+              layoutType="feed"
               posts={filteredPosts}
               tarotProfile={tarotProfile}
               session={session}
@@ -665,7 +640,149 @@ export default function App() {
           </>
         )}
 
-        {/* 3. หน้าแชท (ห้องรวม + ห้องลับสมาคมไพ่ทาโรต์ + สารลับส่วนตัว) */}
+        {/* 2. หน้าสารบัญ (การ์ดหมวดหมู่ขนาดใหญ่ครบทุกหมวด -> กดเข้าไปดูแต่ละหมวดได้) */}
+        {activeNav === 'archive' && !activeCategory && (
+          <>
+            <div className="border-b border-stone-800 pb-4">
+              <h2 className="font-serif-occ text-2xl sm:text-3xl font-bold text-stone-100">
+                Archive Directory
+              </h2>
+              <p className="text-xs text-stone-500 mt-1">
+                เลือกหมวดหมู่บันทึกและคลังผลงานทั้งหมด ({categories.length} หมวดหมู่)
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
+              {categories.map((cat) => {
+                const Icon = ICON_MAP[cat.icon] || BookOpen
+                const count = categoryCounts[cat.id] || 0
+                const subtitle = LAYOUT_SUBTITLES[cat.layout_type] || 'Archive'
+                return (
+                  <button
+                    key={cat.id}
+                    onClick={() => setActiveCategory(cat)}
+                    className="p-4 sm:p-5 rounded-2xl bg-gradient-to-b from-[#171422] to-[#110f18] border border-stone-800 hover:border-amber-500/60 hover:shadow-[0_0_25px_rgba(217,119,6,0.14)] transition text-left flex flex-col justify-between gap-5 cursor-pointer group min-h-[148px]"
+                  >
+                    <div className="flex items-start justify-between w-full">
+                      <div className="w-11 h-11 rounded-xl bg-amber-950/40 border border-amber-500/30 flex items-center justify-center text-amber-300 group-hover:scale-105 group-hover:bg-amber-900/40 transition">
+                        <Icon className="w-5 h-5" />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-stone-600 group-hover:text-amber-300 group-hover:translate-x-0.5 transition" />
+                    </div>
+
+                    <div className="space-y-1">
+                      <h3 className="font-serif-occ text-base sm:text-lg font-bold text-stone-100 group-hover:text-amber-200 leading-snug">
+                        {cat.name}
+                      </h3>
+                      <p className="text-[11px] text-stone-500">{subtitle}</p>
+                      <p className="text-xs text-amber-400/80 pt-1">
+                        {cat.layout_type === 'profile_card' ? '✦ Tarot Profile' : `${count} รายการ`}
+                      </p>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </>
+        )}
+
+        {/* 2.2 หน้าเนื้อหาภายในหมวดหมู่ที่เลือก */}
+        {activeNav === 'archive' && activeCategory && (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                onClick={() => setActiveCategory(null)}
+                className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-[#14121b] hover:bg-stone-800 border border-stone-800 hover:border-amber-500/40 text-stone-300 hover:text-amber-200 transition cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> กลับไปหน้าสารบัญทั้งหมด
+              </button>
+            </div>
+
+            <div className="border-b border-stone-800 pb-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-serif-occ text-2xl sm:text-3xl font-bold text-amber-200">
+                    {activeCategory.name}
+                  </h2>
+                  {activeCategory.layout_type !== 'profile_card' && (
+                    <p className="text-xs text-stone-500 mt-1">
+                      {isFiltering
+                        ? `พบ ${filteredPosts.length} จากทั้งหมด ${posts.length} รายการ`
+                        : `ทั้งหมด ${posts.length} รายการ`}
+                    </p>
+                  )}
+                </div>
+
+                {posts.length > 0 && (
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-4 h-4 text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={`ค้นหาใน ${activeCategory.name}...`}
+                      className="w-full bg-[#14121b] border border-stone-800 focus:border-amber-500/50 focus:outline-none rounded-lg pl-9 pr-8 py-2 text-xs text-stone-200 placeholder:text-stone-500"
+                    />
+                    {searchQuery && (
+                      <button
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-stone-200 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {availableTags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Tag className="w-3.5 h-3.5 text-stone-500 mr-1" />
+                  <button
+                    onClick={() => setSelectedTag(null)}
+                    className={`text-[11px] px-2.5 py-1 rounded-full border transition cursor-pointer ${
+                      !selectedTag
+                        ? 'bg-amber-600/25 border-amber-500/60 text-amber-200'
+                        : 'bg-[#14121b] border-stone-800 text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    All
+                  </button>
+                  {availableTags.map((tag) => (
+                    <button
+                      key={tag}
+                      onClick={() => setSelectedTag(selectedTag === tag ? null : tag)}
+                      className={`text-[11px] px-2.5 py-1 rounded-full border transition cursor-pointer ${
+                        selectedTag === tag
+                          ? 'bg-amber-600/25 border-amber-500/60 text-amber-200'
+                          : 'bg-[#14121b] border-stone-800 text-stone-400 hover:text-stone-200'
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <CategoryViews
+              layoutType={activeCategory.layout_type || 'feed'}
+              posts={filteredPosts}
+              tarotProfile={tarotProfile}
+              session={session}
+              currentTier={currentTier}
+              isMythic={isMythic}
+              selectedTag={selectedTag}
+              onSelectTag={setSelectedTag}
+              onEditPost={handleEditPost}
+              onDeletePost={handleDeletePost}
+              onOpenLightbox={(images, index) => setLightboxState({ images, index })}
+              isFiltering={isFiltering}
+            />
+          </>
+        )}
+
+        {/* 3. หน้าแชท */}
         {activeNav === 'chat' && (
           <>
             <div className="border-b border-stone-800 pb-4">
@@ -703,7 +820,7 @@ export default function App() {
           </>
         )}
 
-        {/* 5. หน้าโปรไฟล์นักอ่าน + ทำเนียบสมาคมไพ่ทาโรต์ */}
+        {/* 5. หน้าโปรไฟล์นักอ่าน */}
         {activeNav === 'profile' && (
           <>
             <div className="border-b border-stone-800 pb-4">
@@ -737,7 +854,7 @@ export default function App() {
           return (
             <button
               key={item.key}
-              onClick={() => setActiveNav(item.key)}
+              onClick={() => handleNavClick(item.key)}
               className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg relative transition cursor-pointer ${
                 isActive ? 'text-amber-300' : 'text-stone-500 hover:text-stone-300'
               }`}
@@ -766,8 +883,9 @@ export default function App() {
           onDataUpdated={() => {
             fetchCategories()
             fetchTarotProfile()
-            fetchHomePosts()
-            if (activeCategory) fetchPosts(activeCategory.id)
+            fetchCategoryCounts()
+            if (mySpaceCategory?.id) fetchMySpacePosts(mySpaceCategory.id)
+            if (activeCategory?.id) fetchPosts(activeCategory.id)
           }}
         />
       )}
@@ -779,8 +897,8 @@ export default function App() {
           onClose={() => setShowProfileSettings(false)}
           onProfileUpdated={() => {
             fetchProfile(session.user.id)
-            fetchHomePosts()
-            if (activeCategory) fetchPosts(activeCategory.id)
+            if (mySpaceCategory?.id) fetchMySpacePosts(mySpaceCategory.id)
+            if (activeCategory?.id) fetchPosts(activeCategory.id)
           }}
         />
       )}
